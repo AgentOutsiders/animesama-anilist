@@ -15,17 +15,24 @@ let activeSelectElement = null;
 let activeNextButtons = null;
 let activePrevButtons = null;
 let activeLastButtons = null;
+let isFilm = false;
 
-async function searchAnilist(searchQuery, type)
+async function searchAnilist(searchQuery, type, format = null)
 {
+    const variables = { search: searchQuery, type: type };
+    if (format)
+    {
+        variables.format = format;
+    }
+
     const searchOptions = 
     {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
         { 
-            query: `query ($search: String, $type: MediaType) { Media (search: $search, type: $type) { id } }`, 
-            variables: { search: searchQuery, type: type } 
+            query: `query ($search: String, $type: MediaType, $format: MediaFormat) { Media (search: $search, type: $type, format: $format) { id } }`, 
+            variables: variables 
         })
     };
 
@@ -203,8 +210,15 @@ function applyTrackingLogic()
         }
         else 
         {
-            const typeText = activeSelectElement.id === 'selectChapitres' ? "chap." : "ép.";
-            syncBtn.innerText = `Valider ${typeText} ${currentNumber}`;
+            if (isFilm)
+            {
+                syncBtn.innerText = "Valider le film";
+            }
+            else
+            {
+                const typeText = activeSelectElement.id === 'selectChapitres' ? "chap." : "ép.";
+                syncBtn.innerText = `Valider ${typeText} ${currentNumber}`;
+            }
             syncBtn.style.backgroundColor = "#0284c7"; 
             
             syncBtn.addEventListener('click', () => 
@@ -280,6 +294,8 @@ async function initScraper()
     let title = elementTitle.innerText.trim();
 
     const urlParts = window.location.pathname.split('/');
+    isFilm = urlParts.length > 3 && urlParts[3].startsWith('film');
+
     if (urlParts.length > 3 && urlParts[3].startsWith('saison'))
     {
         const seasonMatch = urlParts[3].match(/saison(\d+)(?:-(\d+))?/);
@@ -325,56 +341,145 @@ async function initScraper()
 
         if (activeSelectElement) 
         {
+            if (activeSelectElement.options.length === 0 || !activeSelectElement.value) return;
+
+            const numberMatch = activeSelectElement.value.match(/\d+/);
+            if (!numberMatch && !isFilm) return;
+
             clearInterval(checkInterval); 
-            currentNumber = activeSelectElement.value.match(/\d+/)[0]; 
+            currentNumber = isFilm ? "1" : numberMatch[0];
 
-            let anilistId = await searchAnilist(title, mediaType);
-
-            if (!anilistId)
+            const resolveMedia = async () => 
             {
-                if (urlParts.length > 2 && urlParts[1] === 'catalogue')
-                {
-                    let fallbackTitle = urlParts[2].replace(/-/g, ' ');
-                    
-                    if (urlParts.length > 3 && urlParts[3].startsWith('saison'))
-                    {
+                let searchTitle = title;
+                const mediaFormat = isFilm ? "MOVIE" : null;
 
-                        // Overly complicated regex to extract season and part numbers from the URL
-                        const seasonMatch = urlParts[3].match(/saison(\d+)(?:-(\d+))?/);
-                        if (seasonMatch)
+                if (isFilm)
+                {
+                    currentNumber = "1";
+                    const selectedOption = activeSelectElement.options[activeSelectElement.selectedIndex];
+                    const optionText = selectedOption ? selectedOption.text.trim() : "";
+                    const subTitleMatch = optionText.match(/^(?:Film|Episode|Épisode)?\s*\d*\s*[:\-–]\s*(.+)$/i);
+                    if (subTitleMatch)
+                    {
+                        const subTitle = subTitleMatch[1].trim();
+                        if (subTitle.toLowerCase().includes(title.toLowerCase()))
                         {
-                            const seasonNum = seasonMatch[1];
-                            const partNum = seasonMatch[2];
-                            
-                            if (seasonNum !== "1")
+                            searchTitle = subTitle;
+                        }
+                        else
+                        {
+                            searchTitle = `${title} ${subTitle}`;
+                        }
+                    }
+                    else if (urlParts.length > 3)
+                    {
+                        const filmNumMatch = urlParts[3].match(/film-?(\d+)/i);
+                        if (filmNumMatch && filmNumMatch[1] !== "1")
+                        {
+                            searchTitle = `${title} ${filmNumMatch[1]}`;
+                        }
+                    }
+                }
+
+                let anilistId = await searchAnilist(searchTitle, mediaType, mediaFormat);
+
+                if (!anilistId && mediaFormat)
+                {
+                    anilistId = await searchAnilist(searchTitle, mediaType);
+                }
+
+                if (!anilistId)
+                {
+                    if (urlParts.length > 2 && urlParts[1] === 'catalogue')
+                    {
+                        let suffix = "";
+                        
+                        if (urlParts.length > 3 && urlParts[3].startsWith('saison'))
+                        {
+
+                            // Overly complicated regex to extract season and part numbers from the URL
+                            const seasonMatch = urlParts[3].match(/saison(\d+)(?:-(\d+))?/);
+                            if (seasonMatch)
                             {
-                                fallbackTitle += " Season " + seasonNum;
+                                const seasonNum = seasonMatch[1];
+                                const partNum = seasonMatch[2];
+                                
+                                if (seasonNum !== "1")
+                                {
+                                    suffix += " Season " + seasonNum;
+                                }
+                                if (partNum && partNum !== "1")
+                                {
+                                    suffix += " Part " + partNum;
+                                }
                             }
-                            if (partNum && partNum !== "1")
+                        }
+                        else if (isFilm)
+                        {
+                            const selectedOption = activeSelectElement.options[activeSelectElement.selectedIndex];
+                            const optionText = selectedOption ? selectedOption.text.trim() : "";
+                            const subTitleMatch = optionText.match(/^(?:Film|Episode|Épisode)?\s*\d*\s*[:\-–]\s*(.+)$/i);
+                            if (subTitleMatch)
                             {
-                                fallbackTitle += " Part " + partNum;
+                                suffix = " " + subTitleMatch[1].trim();
+                            }
+                            else if (urlParts.length > 3)
+                            {
+                                const filmNumMatch = urlParts[3].match(/film-?(\d+)/i);
+                                if (filmNumMatch && filmNumMatch[1] !== "1")
+                                {
+                                    suffix = " " + filmNumMatch[1];
+                                }
+                            }
+                        }
+
+                        let fallbackTitle = urlParts[2].replace(/-/g, ' ') + suffix;
+
+                        console.log(`[Anime-Sama-AniList] Titre "${searchTitle}" introuvable. Essai de secours avec l'URL : "${fallbackTitle}"...`);
+                        anilistId = await searchAnilist(fallbackTitle, mediaType, mediaFormat);
+
+                        if (!anilistId && mediaFormat)
+                        {
+                            anilistId = await searchAnilist(fallbackTitle, mediaType);
+                        }
+
+                        if (!anilistId && urlParts[2].includes('-'))
+                        {
+                            let mergedTitle = urlParts[2].replace(/-/g, '') + suffix;
+                            console.log(`[Anime-Sama-AniList] Essai sans espaces : "${mergedTitle}"...`);
+                            anilistId = await searchAnilist(mergedTitle, mediaType, mediaFormat);
+
+                            if (!anilistId && mediaFormat)
+                            {
+                                anilistId = await searchAnilist(mergedTitle, mediaType);
                             }
                         }
                     }
-
-                    console.log(`[Anime-Sama-AniList] Titre "${title}" introuvable. Essai de secours avec l'URL : "${fallbackTitle}"...`);
-                    anilistId = await searchAnilist(fallbackTitle, mediaType);
                 }
-            }
 
-            if (!anilistId)
-            {
-                console.error(`[Anime-Sama-AniList] ❌ L'œuvre est introuvable sur AniList (ni avec le titre de la page, ni avec l'URL).`);
-                return;
-            }
+                if (!anilistId)
+                {
+                    clearExistingUI();
+                    console.error(`[Anime-Sama-AniList] ❌ L'œuvre est introuvable sur AniList (ni avec le titre de la page, ni avec l'URL).`);
+                    return;
+                }
 
-            currentAnilistId = anilistId;
-            
-            await fetchUserProgress();
-            applyTrackingLogic();
+                currentAnilistId = anilistId;
+                
+                await fetchUserProgress();
+                applyTrackingLogic();
+            };
+
+            await resolveMedia();
 
             const handleMediaChange = () => {
-                setTimeout(() => {
+                setTimeout(async () => {
+                    if (isFilm)
+                    {
+                        await resolveMedia();
+                        return;
+                    }
                     const newNumberMatch = activeSelectElement.value.match(/\d+/);
                     if (newNumberMatch) 
                     {
